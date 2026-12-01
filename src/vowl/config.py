@@ -204,6 +204,9 @@ class ValidationConfig:
             out only by such a check counts as failing in the DQ metrics.
             OpenTelemetry's ``failed_rows_sample`` still holds failed checks
             only.
+        check_scope: ``"all"`` (default) evaluates all contract checks on the
+            supplied source. ``"changed_rows"`` only runs checks known to be
+            valid on a batch of inserted and updated row images.
     """
 
     max_rows_for_statistics: int = -1
@@ -214,8 +217,11 @@ class ValidationConfig:
     output_mode: str | None = None
     annotated_check_info: CheckInfoPreset = "names"
     fetch_tolerated_rows: bool = False
+    check_scope: Literal["all", "changed_rows"] = "all"
 
     def __post_init__(self) -> None:
+        if self.check_scope not in ("all", "changed_rows"):
+            raise ValueError(f"Unknown check_scope: {self.check_scope!r}")
         derived = isinstance(self.outputs, _ResolvedOutputs)
         if derived and self.outputs.output_mode == self.output_mode:
             # A copy, e.g. dataclasses.replace(), with the same output_mode.
@@ -252,4 +258,6 @@ class ValidationConfig:
         data["outputs"] = list(data["outputs"])
         data.pop("enable_additional_schema_statistics", None)
         data.pop("output_mode", None)
+        if self.check_scope == "all":
+            data.pop("check_scope", None)
         return data

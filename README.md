@@ -44,7 +44,7 @@ vowl (vee-owl 🦉) is a validation engine for [Open Data Contract Standard (ODC
 **Part 3 · Usage Patterns**
 
 - _Common sources_ — [Local DataFrame](#local-dataframe-pandaspolars) · [PySpark](#pyspark) · [Ibis (20+ backends)](#ibis-connections-20-backends) · [Concurrent Checks](#concurrent-checks-pooledadapter)
-- _Filtering & cross-source_ — [Filter Conditions](#explicit-adapter-with-filter-conditions) · [Multi-Source](#multi-source-validation) · [Compatibility Mode](#compatibility-mode-duckdb-attach)
+- _Filtering & cross-source_ — [Filter Conditions](#explicit-adapter-with-filter-conditions) · [PostgreSQL CDC](#postgresql-cdc-pilot) · [Multi-Source](#multi-source-validation) · [Compatibility Mode](#compatibility-mode-duckdb-attach)
 - _Advanced & extending_ — [Servers in Contract](#using-servers-defined-in-data-contract) · [Custom Adapters](#custom-adapters-and-executors) · [Remote Contracts (Git/S3)](#loading-contracts-from-remote-sources-gits3)
 
 **More**
@@ -943,6 +943,51 @@ adapter = IbisAdapter(
 
 result = validate_data("contract.yaml", adapter=adapter)
 result.display_full_report()
+```
+
+### PostgreSQL CDC Pilot
+
+Use `vowl[postgres-cdc]` to validate insert and update row images from the PostgreSQL log. The pilot handles one table and one committed transaction at a time. It does not snapshot existing rows or follow the stream continuously.
+
+1. On a test PostgreSQL instance, verify `SHOW wal_level` returns `logical` and that a replication slot is available. Use a role with replication access, a scratch table with a stable primary key (or configured replica identity), and a single-schema ODCS contract. If testing with an embeddings table, project only supported scalar columns used by the row checks; do not project the vector.
+2. Create a dedicated publication and slot before committing your test writes. For example, as an appropriately privileged role:
+
+```sql
+CREATE PUBLICATION vowl_pub FOR TABLE public.embeddings_scratch
+    WITH (publish = 'insert, update, delete');
+SELECT * FROM pg_create_logical_replication_slot('vowl_slot', 'pgoutput');
+```
+
+3. Run the reader after committing a test insert or update. This example assumes the contract's row checks use `id`, `document_id`, and `state`:
+
+```python
+import os
+
+from vowl.cdc import PostgresCDCReader
+from vowl.cdc.batch import validate_next_batch
+
+with PostgresCDCReader(
+    os.environ["VOWL_POSTGRES_DSN"],
+    slot="vowl_slot",
+    publication="vowl_pub",
+    schema="public",
+    table="embeddings_scratch",
+    projection=("id", "document_id", "state"),
+) as reader:
+    report_dir = validate_next_batch(
+        reader, "embeddings-contract.yaml", source_id="local-embeddings-slot-1",
+        output_dir="cdc-reports", timeout=10,
+    )
+    print(report_dir if report_dir is not None else "No committed transaction available")
+```
+
+The report's `not_evaluated_checks` section lists rules not run on the batch, including uniqueness, table-wide counts, and custom SQL. Run those checks separately with ordinary `validate_data()` against an **unfiltered** PostgreSQL adapter. A delete-only batch records coverage but does not pass any row checks. Supported projected types are booleans, `smallint`/`integer`/`bigint`, `real`/`double precision`, `text`/`varchar`/`char`, and UUID. If PostgreSQL omits a projected value (for example, unchanged TOAST data), the pilot stops without acknowledging rather than treating that value as `NULL`.
+
+Keep the same `source_id` and local report directory across retries; use a new ID if recreating the slot. A data-quality failure is saved and acknowledged; a read, validation-execution, or save failure leaves the transaction retryable after reconnecting. An idle slot can retain WAL. When finished, close the reader, then remove the pilot's resources:
+
+```sql
+SELECT pg_drop_replication_slot('vowl_slot');
+DROP PUBLICATION vowl_pub;
 ```
 
 ### Multi-Source Validation

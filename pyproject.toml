@@ -71,13 +71,17 @@ otel = [
     "opentelemetry-exporter-otlp>=1.28.0; python_version >= '3.14'",
 ]
 
-# Everything (base + spark + aws + otel)
+# PostgreSQL logical replication. Only imported when a CDC reader opens.
+postgres-cdc = ["psycopg[binary]>=3.3.3"]
+
+# Everything (base + spark + aws + otel + postgres-cdc)
 all = [
     "boto3>=1.42.38",
     "ibis-framework[pyspark]>=11.0.0",
     "opentelemetry-exporter-otlp>=1.27.0",
     "opentelemetry-exporter-otlp>=1.28.0; python_version >= '3.14'",
     "opentelemetry-sdk>=1.27.0",
+    "psycopg[binary]>=3.3.3",
     "pyspark[connect]>=3.4.0",
 ]
 

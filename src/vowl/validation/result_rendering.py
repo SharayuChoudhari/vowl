@@ -186,7 +186,7 @@ def build_summary_section(
     total_checks: int,
     passed_checks: int,
     error_checks: int,
-    check_pass_rate: float,
+    check_pass_rate: float | None,
     schema_names: Sequence[str],
     schema_validation_breakdown: dict[str, SchemaValidationBreakdown],
 ) -> str:
@@ -199,7 +199,8 @@ def build_summary_section(
         format_summary_metric(
             "     ",
             "Checks Pass Rate:",
-            f"{passed_checks} / {total_checks} ({_truncate_pct(check_pass_rate)})",
+            f"{passed_checks} / {total_checks} "
+            f"({('N/A' if check_pass_rate is None else _truncate_pct(check_pass_rate))})",
             summary_metric_width,
         ),
     ]

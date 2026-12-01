@@ -426,6 +426,8 @@ class ValidationResult:
 
     @property
     def passed(self) -> bool:
+        if self._vs.get("check_scope") == "changed_rows":
+            return self._vs["total_checks"] > 0 and self._vs["passed"] == self._vs["total_checks"]
         return self._vs["failed"] == 0
 
     @property
@@ -452,12 +454,20 @@ class ValidationResult:
         check_results_section = build_check_results_section(
             self._get_sorted_check_results(),
         )
+        coverage = ""
+        if self._vs.get("check_scope") == "changed_rows":
+            evaluated = self._vs["evaluated_checks"]
+            count = f"{evaluated} check(s) evaluated" if evaluated else "No checks evaluated"
+            lines = [f"   Scope:                 Changed-row validation ({count}; not a full contract run)"]
+            for check in self._vs["not_evaluated_checks"]:
+                lines.append(f"   Not evaluated:         {check['schema']} {check['check_path']}: {check['reason']}")
+            coverage = "\n".join(lines) + "\n"
         report = f"""
 === Data Quality Validation Results ===
    Contract Version:      {self.api_version}
    Contract ID:           {self.contract_id}
    Schemas:               {", ".join(self._schema_names)}
-{summary_section}
+{coverage}{summary_section}
 {check_results_section}Total Execution:       {self._vs["total_execution_time_ms"]:.2f} ms"""
 
         print("\n" + report.rstrip())
@@ -468,7 +478,10 @@ class ValidationResult:
         failed_checks = [cr for cr in self.check_results if cr.status == "FAILED"]
 
         if not failed_checks:
-            print("\n All checks passed!")
+            if self._vs.get("check_scope") == "changed_rows":
+                print("\n All evaluated changed-row checks passed." if self.passed else "\n No failed check results.")
+            else:
+                print("\n All checks passed!")
             return self
 
         print(f"\n=== Failed Checks ({len(failed_checks)} total) ===")

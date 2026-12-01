@@ -10,10 +10,55 @@ from typing import Any
 from ..adapters.base import BaseAdapter
 from ..adapters.multi_source_adapter import MultiSourceAdapter
 from ..config import ValidationConfig
+from ..contracts.check_reference_base import CheckReference
+from ..contracts.check_reference_generated import (
+    CompositePrimaryKeyCheckReference,
+    EnumCheckReference,
+    LogicalTypeCheckReference,
+    LogicalTypeOptionsCheckReference,
+    PrimaryKeyCheckReference,
+    PropertyForeignKeyCheckReference,
+    RequiredCheckReference,
+    SchemaForeignKeyCheckReference,
+    UniqueCheckReference,
+)
+from ..contracts.check_reference_library_metrics import (
+    DuplicateValuesColumnCheckReference,
+    DuplicateValuesTableCheckReference,
+    RowCountCheckReference,
+)
 from ..contracts.contract import Contract
 from ..executors.base import CheckResult
 from ..mapper import DataSourceMapper
 from .result import ValidationResult
+
+
+def _changed_row_deferral(check: CheckReference) -> str | None:
+    check_type = type(check)
+    if check_type in (RequiredCheckReference, EnumCheckReference):
+        return None
+    if check_type in (LogicalTypeCheckReference, LogicalTypeOptionsCheckReference) and check.get_logical_type() in (
+        "string",
+        "integer",
+        "number",
+        "boolean",
+        "date",
+        "timestamp",
+        "time",
+    ):
+        return None
+    if check_type in (
+        UniqueCheckReference,
+        PrimaryKeyCheckReference,
+        CompositePrimaryKeyCheckReference,
+        DuplicateValuesColumnCheckReference,
+        DuplicateValuesTableCheckReference,
+        RowCountCheckReference,
+    ):
+        return "Requires rows outside the CDC batch"
+    if check_type in (PropertyForeignKeyCheckReference, SchemaForeignKeyCheckReference):
+        return "Requires a reference table"
+    return "Not known to be safe for changed-row validation"
 
 
 class ValidationRunner:
@@ -139,12 +184,36 @@ class ValidationRunner:
             adapter.use_try_cast = self._config.use_try_cast
 
         check_refs_by_schema = self._contract.get_check_references_by_schema()
+        changed_rows = self._config.check_scope == "changed_rows"
+        deferred: list[dict[str, str]] = []
+        if changed_rows:
+            selected: dict[str, list[CheckReference]] = {}
+            for schema, refs in check_refs_by_schema.items():
+                for ref in refs:
+                    reason = _changed_row_deferral(ref)
+                    if reason is None:
+                        selected.setdefault(schema, []).append(ref)
+                    else:
+                        deferred.append({"schema": schema, "check_path": ref.path, "reason": reason})
+            check_refs_by_schema = selected
+
         run_started_ns = time.time_ns()
-        connection_results = self._multi_adapter.test_connections(check_refs_by_schema)
-        check_results = self._multi_adapter.run_checks(check_refs_by_schema)
+        if changed_rows and not check_refs_by_schema:
+            connection_results, check_results = {}, []
+        else:
+            connection_results = self._multi_adapter.test_connections(check_refs_by_schema)
+            check_results = self._multi_adapter.run_checks(check_refs_by_schema)
         run_finished_ns = time.time_ns()
 
         summary = self._build_summary(check_results, connection_results)
+        if changed_rows:
+            summary["validation_summary"].update(
+                check_scope="changed_rows",
+                evaluated_checks=len(check_results),
+                not_evaluated_checks=deferred,
+            )
+            if not check_results:
+                summary["validation_summary"]["success_rate"] = None
         schema_names = list(self._multi_adapter.adapters.keys())
 
         result = self.result_cls(
